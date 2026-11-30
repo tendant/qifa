@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`qifa status --json` and `qifa doctor --json`** print a report for tools
+  to read, such as a dashboard or a CI script: the deploy history and what
+  each host runs, or each host's checks. stdout holds the JSON alone;
+  progress goes to stderr. Each report carries a `schema` number that goes
+  up only on a breaking change. `status --json` asks every host at once.
+  See [docs/json.md](docs/json.md).
+
 ## v0.7.1 — 2026-11-26
 
 ### Added

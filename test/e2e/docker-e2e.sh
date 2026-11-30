@@ -323,6 +323,12 @@ load_check() {
   for want in "^  web      zd1  running  demo-web-web-zd1-r\$" "^  versions zd1 zd2" "^  rollback zd2\$" "^  route    localhost -> demo-web-web-zd1-r:3000 (running)\$"; do
     grep -q "$want" "$RUN_ROOT/status.out" || { echo "FAIL: status lacks /$want/:" >&2; cat "$RUN_ROOT/status.out" >&2; exit 1; }
   done
+  # status --json: the same facts, and stdout holds the JSON alone.
+  "$BIN_DIR/qifa" status --json > "$RUN_ROOT/status.json"
+  for want in '^{$' '"mode": "docker"' '"version": "zd1"' '"rollback": "zd2"' '"route": "localhost -> demo-web-web-zd1-r:3000 (running)"'; do
+    grep -q "$want" "$RUN_ROOT/status.json" || { echo "FAIL: status --json lacks /$want/:" >&2; cat "$RUN_ROOT/status.json" >&2; exit 1; }
+  done
+  [ "$(tail -n1 "$RUN_ROOT/status.json")" = "}" ] || { echo "FAIL: status --json has trailing output" >&2; cat "$RUN_ROOT/status.json" >&2; exit 1; }
 
   # remove --purge: containers, route and the env files holding secrets go.
   "$BIN_DIR/qifa" remove --purge

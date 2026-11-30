@@ -183,3 +183,15 @@ func TestRunInitRejectsBadFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONFlag(t *testing.T) {
+	if on, err := jsonFlag(nil); on || err != nil {
+		t.Fatalf("no flags: %v %v", on, err)
+	}
+	if on, err := jsonFlag([]string{"--json"}); !on || err != nil {
+		t.Fatalf("--json: %v %v", on, err)
+	}
+	if _, err := jsonFlag([]string{"--yaml"}); err == nil || !strings.Contains(err.Error(), `unknown flag "--yaml"`) {
+		t.Fatalf("unknown flag: %v", err)
+	}
+}

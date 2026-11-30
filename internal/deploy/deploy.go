@@ -986,6 +986,17 @@ func (d *Deployer) Status(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
+// StatusReport is Status as data, for `qifa status --json`.
+func (d *Deployer) StatusReport(ctx context.Context) (fleet.Report, error) {
+	deployments, events, err := d.store.Snapshot()
+	if err != nil {
+		return fleet.Report{}, err
+	}
+	r := fleet.NewReport(d.cfg.Service, "docker", deployments, events, 20)
+	r.Hosts = fleet.CollectHosts(ctx, fleet.Hosts(d.cfg.Servers), d.hostStatus)
+	return r, nil
+}
+
 // hostStatus describes one host in the layout native mode uses too: each
 // role's running container, the versions its labelled containers cover
 // (newest first), the one a rollback would pick, and the proxy route.

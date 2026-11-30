@@ -2,6 +2,8 @@ package fleet
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -75,5 +77,57 @@ func TestWriteHistoryShowsLatestDeploymentsAndItsEvents(t *testing.T) {
 	}
 	if !strings.Contains(s, "events of l:") || !strings.Contains(s, "h1 deployed v12\n") || strings.Contains(s, "deployed old") || strings.Contains(s, "detail") {
 		t.Fatalf("events:\n%s", s)
+	}
+}
+
+func TestReportJSON(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	var deps []state.Deployment
+	for i := 0; i < 3; i++ {
+		deps = append(deps, state.Deployment{ID: string(rune('a' + i)), Service: "app", Version: "v", Status: state.StatusSucceeded, StartedAt: now.Add(time.Duration(i) * time.Minute)})
+	}
+	events := []state.Event{{DeploymentID: "c", EventType: "deployed"}, {DeploymentID: "a", EventType: "old"}}
+	r := NewReport("app", "docker", deps, events, 2)
+	r.Hosts = CollectHosts(context.Background(), []string{"h1", "h2"}, func(_ context.Context, h string) HostStatus {
+		if h == "h2" {
+			return HostStatus{Host: h, Err: errors.New("ssh: unreachable")}
+		}
+		return HostStatus{Host: h, Roles: []RoleStatus{{Role: "web", Version: "v2", State: "running", Name: "app-web-v2"}}, Route: "app.test -> app-web-v2:80 (running)"}
+	})
+	var out bytes.Buffer
+	if err := r.WriteJSON(&out); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Schema      int
+		Older       int
+		Deployments []struct{ ID string }
+		Events      []struct {
+			EventType string `json:"event_type"`
+		}
+		Hosts []struct {
+			Host     string
+			Error    string
+			Roles    []RoleStatus
+			Versions []Version
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Schema != ReportSchema || got.Older != 1 || len(got.Deployments) != 2 || got.Deployments[0].ID != "c" {
+		t.Fatalf("history: %s", out.String())
+	}
+	if len(got.Events) != 1 || got.Events[0].EventType != "deployed" {
+		t.Fatalf("events: %s", out.String())
+	}
+	if len(got.Hosts) != 2 || got.Hosts[0].Host != "h1" || got.Hosts[0].Roles[0].Version != "v2" || got.Hosts[1].Error != "ssh: unreachable" {
+		t.Fatalf("hosts: %s", out.String())
+	}
+	if !strings.Contains(out.String(), `"route": "app.test -> app-web-v2:80 (running)"`) {
+		t.Fatalf("route escaped: %s", out.String())
+	}
+	if got.Hosts[1].Versions == nil || !strings.Contains(out.String(), `"versions": []`) {
+		t.Fatalf("empty lists should be [] not null: %s", out.String())
 	}
 }

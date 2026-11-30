@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tendant/qifa/internal/dockererr"
+	"github.com/tendant/qifa/internal/fleet"
 	"github.com/tendant/qifa/internal/proxy"
 	"github.com/tendant/qifa/internal/registry"
 	sshpkg "github.com/tendant/qifa/internal/ssh"
@@ -24,40 +25,82 @@ import (
 //
 // It changes nothing on the hosts: every check is a read.
 func (d *Deployer) Doctor(ctx context.Context, out io.Writer) error {
-	targets := d.doctorTargets()
-	if len(targets) == 0 {
+	if len(d.doctorTargets()) == 0 {
 		return fmt.Errorf("no hosts configured")
 	}
-
-	image := d.cfg.Image
-	fmt.Fprintf(out, "qifa doctor — service %s, image %s\n", d.cfg.Service, image)
-	fmt.Fprintf(out, "registry endpoint: %s\n", dockererr.RegistryHost(image))
-
-	// Credentials live where qifa runs, not on the hosts: check them once, here.
-	if d.cfg.Registry.Enabled() {
-		if _, ok := os.LookupEnv(d.cfg.Registry.PasswordEnv); ok {
-			fmt.Fprintf(out, "registry credentials: %s is set for user %q\n", d.cfg.Registry.PasswordEnv, d.cfg.Registry.Username)
-		} else {
-			fmt.Fprintf(out, "registry credentials: FAIL — %s is not set in this shell; every host will fail to authenticate\n", d.cfg.Registry.PasswordEnv)
-		}
+	fmt.Fprintf(out, "qifa doctor — service %s, image %s\n", d.cfg.Service, d.cfg.Image)
+	fmt.Fprintf(out, "registry endpoint: %s\n", dockererr.RegistryHost(d.cfg.Image))
+	if c := d.doctorCredentials(); c.Status == "FAIL" {
+		fmt.Fprintf(out, "%s: FAIL — %s\n", c.Name, c.Detail)
 	} else {
-		fmt.Fprintln(out, "registry credentials: none configured (anonymous pulls only)")
+		fmt.Fprintf(out, "%s: %s\n", c.Name, c.Detail)
 	}
-
-	failures := 0
-	for _, target := range targets {
-		fmt.Fprintf(out, "\n=== %s  [%s]\n", target.host, strings.Join(target.roles, ", "))
-		checks, failed := d.doctorHost(ctx, target, image)
-		failures += failed
-		printChecks(out, checks)
+	// Each host prints as soon as it is checked: a slow one can take a minute.
+	r, err := d.doctorReport(ctx, func(h fleet.DoctorHost) {
+		fmt.Fprintf(out, "\n=== %s  [%s]\n", h.Host, strings.Join(h.Roles, ", "))
+		printChecks(out, h.Checks)
+	})
+	if err != nil {
+		return err
 	}
-
 	fmt.Fprintln(out, "")
-	if failures > 0 {
-		return fmt.Errorf("%d check(s) failed — see the FAIL lines above", failures)
+	if err := DoctorErr(r); err != nil {
+		return err
 	}
 	fmt.Fprintln(out, "all checks passed")
 	return nil
+}
+
+// DoctorErr is the error `qifa doctor` exits with for r, or nil when every
+// host passed.
+func DoctorErr(r fleet.DoctorReport) error {
+	if r.Failed > 0 {
+		return fmt.Errorf("%d check(s) failed — see the FAIL lines above", r.Failed)
+	}
+	return nil
+}
+
+// DoctorReport runs the checks Doctor prints, as data, for `qifa doctor
+// --json`. Hosts are checked one after another, as in the text form.
+func (d *Deployer) DoctorReport(ctx context.Context) (fleet.DoctorReport, error) {
+	return d.doctorReport(ctx, nil)
+}
+
+// doctorReport checks every host, telling each, if set, about a host as soon
+// as its checks are done.
+func (d *Deployer) doctorReport(ctx context.Context, each func(fleet.DoctorHost)) (fleet.DoctorReport, error) {
+	targets := d.doctorTargets()
+	if len(targets) == 0 {
+		return fleet.DoctorReport{}, fmt.Errorf("no hosts configured")
+	}
+	r := fleet.NewDoctorReport(d.cfg.Service, "docker")
+	r.Checks = append(r.Checks, d.doctorCredentials())
+	for _, target := range targets {
+		checks, _ := d.doctorHost(ctx, target, d.cfg.Image)
+		converted := make([]fleet.Check, len(checks))
+		for i, c := range checks {
+			converted[i] = fleet.Check{Name: c.Name, Status: c.Status, Detail: strings.TrimSpace(c.Detail)}
+		}
+		r.AddHost(target.host, target.roles, converted)
+		if each != nil {
+			each(r.Hosts[len(r.Hosts)-1])
+		}
+	}
+	return r, nil
+}
+
+// doctorCredentials checks the registry password where qifa runs, not on the
+// hosts. A missing one fails every host's registry pull check too, which is
+// what counts toward the exit status.
+func (d *Deployer) doctorCredentials() fleet.Check {
+	const name = "registry credentials"
+	if !d.cfg.Registry.Enabled() {
+		return fleet.Check{Name: name, Status: "info", Detail: "none configured (anonymous pulls only)"}
+	}
+	if _, ok := os.LookupEnv(d.cfg.Registry.PasswordEnv); ok {
+		return fleet.Check{Name: name, Status: "ok", Detail: fmt.Sprintf("%s is set for user %q", d.cfg.Registry.PasswordEnv, d.cfg.Registry.Username)}
+	}
+	return fleet.Check{Name: name, Status: "FAIL", Detail: fmt.Sprintf("%s is not set in this shell; every host will fail to authenticate", d.cfg.Registry.PasswordEnv)}
 }
 
 type doctorTarget struct {
@@ -256,7 +299,7 @@ func (d *Deployer) usesProxy() bool {
 	return false
 }
 
-func printChecks(out io.Writer, checks []dockererr.Check) {
+func printChecks(out io.Writer, checks []fleet.Check) {
 	width := 0
 	for _, c := range checks {
 		if len(c.Name) > width {

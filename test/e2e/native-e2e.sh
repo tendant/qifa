@@ -198,6 +198,11 @@ grep -q "versions v3 v2\* v1\*" "$work/out" || { cat "$work/out"; fail "status v
 grep -q "rollback v1" "$work/out" || { cat "$work/out"; fail "status rollback target"; }
 grep -q "health   up" "$work/out" || { cat "$work/out"; fail "status health"; }
 grep -q "route    app.test -> 127.0.0.1:8080 (running, tls)" "$work/out" || { cat "$work/out"; fail "status route"; }
+qifa status --json >"$work/out"
+for want in '^{$' '"mode": "native"' '"version": "v2"' '"rollback": "v1"' '"health": "up"'; do
+  grep -q "$want" "$work/out" || { cat "$work/out"; fail "status --json lacks /$want/"; }
+done
+[ "$(tail -n1 "$work/out")" = "}" ] || { cat "$work/out"; fail "status --json has trailing output"; }
 
 step "maintenance mode through the proxy"
 qifa app maintenance --message "back soon" >/dev/null
@@ -221,6 +226,8 @@ grep -q "changed-secret\|say" "$work/out" && fail "env diff printed a value"
 
 step "doctor"
 qifa doctor | grep -q ": ok" || fail "doctor not ok"
+qifa doctor --json >"$work/out" || { cat "$work/out"; fail "doctor --json not ok"; }
+grep -q '^  "failed": 0' "$work/out" || { cat "$work/out"; fail "doctor --json failed count"; }
 
 step "rollback (no version) goes to the most recently healthy: v1"
 qifa rollback

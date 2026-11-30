@@ -15,6 +15,7 @@ import (
 
 	"github.com/tendant/qifa/internal/config"
 	"github.com/tendant/qifa/internal/deploy"
+	"github.com/tendant/qifa/internal/fleet"
 	"github.com/tendant/qifa/internal/native"
 	"github.com/tendant/qifa/internal/state"
 )
@@ -330,12 +331,43 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return b.Reconcile(ctx, stdout, dryRun)
 		})
 	case "doctor":
-		return withBackend(ctx, stdout, stderr, configFile, func(b backend) error {
-			return b.Doctor(ctx, stdout)
+		asJSON, err := jsonFlag(args[1:])
+		if err != nil {
+			return err
+		}
+		if !asJSON {
+			return withBackend(ctx, stdout, stderr, configFile, func(b backend) error {
+				return b.Doctor(ctx, stdout)
+			})
+		}
+		// Progress the deployer logs goes to stderr: stdout is the JSON alone.
+		return withBackend(ctx, stderr, stderr, configFile, func(b backend) error {
+			r, err := b.DoctorReport(ctx)
+			if err != nil {
+				return err
+			}
+			if err := r.WriteJSON(stdout); err != nil {
+				return err
+			}
+			return doctorErr(b, r)
 		})
 	case "status":
-		return withBackend(ctx, stdout, stderr, configFile, func(b backend) error {
-			return b.Status(ctx, stdout)
+		asJSON, err := jsonFlag(args[1:])
+		if err != nil {
+			return err
+		}
+		if !asJSON {
+			return withBackend(ctx, stdout, stderr, configFile, func(b backend) error {
+				return b.Status(ctx, stdout)
+			})
+		}
+		// Progress the deployer logs goes to stderr: stdout is the JSON alone.
+		return withBackend(ctx, stderr, stderr, configFile, func(b backend) error {
+			r, err := b.StatusReport(ctx)
+			if err != nil {
+				return err
+			}
+			return r.WriteJSON(stdout)
 		})
 	case "logs":
 		lines := 200
@@ -495,10 +527,12 @@ type backend interface {
 	SyncFiles(ctx context.Context) error
 	UseSSHUser(user string)
 	Status(ctx context.Context, out io.Writer) error
+	StatusReport(ctx context.Context) (fleet.Report, error)
 	Logs(ctx context.Context, lines int, follow bool, out io.Writer) error
 	EnvDiff(ctx context.Context, out io.Writer) error
 	Reconcile(ctx context.Context, out io.Writer, dryRun bool) error
 	Doctor(ctx context.Context, out io.Writer) error
+	DoctorReport(ctx context.Context) (fleet.DoctorReport, error)
 	LockStatus(ctx context.Context, out io.Writer) error
 	LockRelease(ctx context.Context) error
 	Exec(ctx context.Context, command string, out io.Writer) error
@@ -526,6 +560,26 @@ func loadConfig(configFile string) (*config.Config, *state.Store, error) {
 		return nil, nil, err
 	}
 	return cfg, store, nil
+}
+
+// jsonFlag reads the flags of a command whose only flag is --json.
+func jsonFlag(args []string) (bool, error) {
+	asJSON := false
+	for _, a := range args {
+		if a != "--json" {
+			return false, fmt.Errorf("unknown flag %q", a)
+		}
+		asJSON = true
+	}
+	return asJSON, nil
+}
+
+// doctorErr is the exit error of `qifa doctor` for r, in b's mode.
+func doctorErr(b backend, r fleet.DoctorReport) error {
+	if _, ok := b.(*native.Deployer); ok {
+		return native.DoctorErr(r)
+	}
+	return deploy.DoctorErr(r)
 }
 
 // withBackend runs a command both modes support, against whichever mode the
@@ -587,8 +641,8 @@ var commands = [][2]string{
 	{"lock <status|release>", "show or force-clear the deploy lock"},
 	{"proxy <boot|start|stop|restart|upgrade|remove [--purge]|logs [--follow] [--lines N]|details>", "manage the shared kamal-proxy"},
 	{"reconcile [--dry-run]", "deploy only if the hosts differ from the config"},
-	{"doctor", "check every host: ssh, docker, registry, DNS, disk, clock, proxy"},
-	{"status", "deployment history and active containers"},
+	{"doctor [--json]", "check every host: ssh, docker, registry, DNS, disk, clock, proxy"},
+	{"status [--json]", "deployment history and active containers"},
 	{"logs [--follow] [--lines N]", "logs of the active container"},
 	{"app exec <command>", "run a command in the active container"},
 	{"app containers", "list the app's containers per role and host"},

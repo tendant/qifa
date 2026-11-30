@@ -83,6 +83,9 @@ qifa rollback   # roll back to the previous version
 qifa help       # every command; qifa <command> --help for one
 ```
 
+`qifa status --json` and `qifa doctor --json` print the same reports for
+tools to read: see [docs/json.md](docs/json.md).
+
 The starter deploys a public image to this machine (`hosts: [local]`), with
 no SSH, registry or proxy, so the first deploy works before you change
 anything. Building your own image, env and secrets, a domain with HTTPS, and

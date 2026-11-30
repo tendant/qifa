@@ -252,6 +252,17 @@ func (d *Deployer) Status(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
+// StatusReport is Status as data, for `qifa status --json`.
+func (d *Deployer) StatusReport(ctx context.Context) (fleet.Report, error) {
+	deployments, events, err := d.store.Snapshot()
+	if err != nil {
+		return fleet.Report{}, err
+	}
+	r := fleet.NewReport(d.cfg.Service, "native", deployments, events, 20)
+	r.Hosts = fleet.CollectHosts(ctx, d.hosts(), d.hostStatus)
+	return r, nil
+}
+
 func (d *Deployer) hostStatus(ctx context.Context, host string) fleet.HostStatus {
 	h := fleet.HostStatus{Host: host}
 	inv, err := d.inventory(ctx, host, true)
@@ -477,32 +488,70 @@ func (d *Deployer) Reconcile(ctx context.Context, out io.Writer, dryRun bool) er
 // Doctor runs the deploy preflight on every host and reports it, without
 // building anything or taking the lock.
 func (d *Deployer) Doctor(ctx context.Context, out io.Writer) error {
-	failed := 0
-	for _, host := range d.hosts() {
-		problems, warnings, err := d.checkHost(ctx, host, "")
-		switch {
-		case err != nil:
-			fmt.Fprintf(out, "%s: FAIL cannot run checks: %v\n", host, err)
-			failed++
-			continue
-		case len(problems) == 0 && d.launchd():
-			fmt.Fprintf(out, "%s: ok (macOS, login session, %s, LaunchAgents)\n", host, d.cfg.Native.Dir)
-		case len(problems) == 0:
-			fmt.Fprintf(out, "%s: ok (systemd, dbus, %s, sudo rules, units)\n", host, d.cfg.Native.Dir)
-		default:
-			failed++
-			for _, p := range problems {
-				fmt.Fprintf(out, "%s: FAIL %s\n", host, p)
+	// Each host prints as soon as it is checked.
+	r := d.doctorReport(ctx, func(h fleet.DoctorHost) {
+		for _, c := range h.Checks {
+			if c.Status == "ok" {
+				fmt.Fprintf(out, "%s: ok (%s)\n", h.Host, c.Detail)
+			} else {
+				fmt.Fprintf(out, "%s: %s %s\n", h.Host, c.Status, c.Detail)
 			}
 		}
-		for _, w := range warnings {
-			fmt.Fprintf(out, "%s: warn %s\n", host, w)
+	})
+	return DoctorErr(r)
+}
+
+// DoctorErr is the error `qifa doctor` exits with for r, or nil when every
+// host passed.
+func DoctorErr(r fleet.DoctorReport) error {
+	failed := 0
+	for _, h := range r.Hosts {
+		if h.Failed > 0 {
+			failed++
 		}
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d host(s) not ready", failed)
 	}
 	return nil
+}
+
+// DoctorReport runs the checks Doctor prints, as data, for `qifa doctor
+// --json`. Every check is named "preflight" but one that could not run.
+func (d *Deployer) DoctorReport(ctx context.Context) (fleet.DoctorReport, error) {
+	return d.doctorReport(ctx, nil), nil
+}
+
+// doctorReport checks every host, telling each, if set, about a host as soon
+// as its checks are done.
+func (d *Deployer) doctorReport(ctx context.Context, each func(fleet.DoctorHost)) fleet.DoctorReport {
+	r := fleet.NewDoctorReport(d.cfg.Service, "native")
+	for _, host := range d.hosts() {
+		var checks []fleet.Check
+		problems, warnings, err := d.checkHost(ctx, host, "")
+		switch {
+		case err != nil:
+			checks = append(checks, fleet.Check{Name: "checks", Status: "FAIL", Detail: fmt.Sprintf("cannot run checks: %v", err)})
+		case len(problems) == 0 && d.launchd():
+			checks = append(checks, fleet.Check{Name: "preflight", Status: "ok", Detail: fmt.Sprintf("macOS, login session, %s, LaunchAgents", d.cfg.Native.Dir)})
+		case len(problems) == 0:
+			checks = append(checks, fleet.Check{Name: "preflight", Status: "ok", Detail: fmt.Sprintf("systemd, dbus, %s, sudo rules, units", d.cfg.Native.Dir)})
+		default:
+			for _, p := range problems {
+				checks = append(checks, fleet.Check{Name: "preflight", Status: "FAIL", Detail: p})
+			}
+		}
+		if err == nil {
+			for _, w := range warnings {
+				checks = append(checks, fleet.Check{Name: "preflight", Status: "warn", Detail: w})
+			}
+		}
+		r.AddHost(host, d.rolesOn(host), checks)
+		if each != nil {
+			each(r.Hosts[len(r.Hosts)-1])
+		}
+	}
+	return r
 }
 
 // Remove undoes setup on every host: units and sudoers rule go, and with
