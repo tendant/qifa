@@ -297,7 +297,7 @@ needs the NVIDIA Container Toolkit. A model server beside an app:
 ```yaml
 accessories:
   llm:
-    image: vllm/vllm-openai:v0.9.0
+    image: vllm/vllm-openai:v0.8.0
     host: 10.0.0.12
     gpus: all
     port: 8000
