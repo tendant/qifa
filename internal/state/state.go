@@ -57,6 +57,19 @@ type record struct {
 type Store struct {
 	path string
 	mu   sync.Mutex
+	// observe, when set, hears every record after it is written: how
+	// `qifa deploy --json` reports progress from the same records the audit
+	// log keeps.
+	observe func(d *Deployment, e *Event)
+}
+
+// Observe calls fn with every deployment or event appended from now on
+// (exactly one of the two is set). fn runs while the store is locked, so it
+// sees records in the order they were written.
+func (s *Store) Observe(fn func(d *Deployment, e *Event)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observe = fn
 }
 
 func NewStore(path string) (*Store, error) {
@@ -88,7 +101,13 @@ func (s *Store) append(r record) error {
 	}
 	defer f.Close()
 	enc := json.NewEncoder(f)
-	return enc.Encode(r)
+	if err := enc.Encode(r); err != nil {
+		return err
+	}
+	if s.observe != nil {
+		s.observe(r.Deployment, r.Event)
+	}
+	return nil
 }
 
 func (s *Store) Snapshot() ([]Deployment, []Event, error) {

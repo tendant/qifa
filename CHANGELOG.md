@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`qifa deploy --json` and `qifa rollback --json`** print the run as it
+  happens, one JSON event per line: each status change and host step as
+  the audit log records it, every line of progress (local builds and hooks
+  included), and a final result. See
+  [docs/json.md](docs/json.md#deploy-and-rollback).
+- `status --json` marks a native app installed on the server with
+  `"installed": true`.
+
+### Fixed
+
+- **SSH falls back from the agent to key files, as OpenSSH does.** When
+  `SSH_AUTH_SOCK` pointed at an agent holding no accepted key (gpg-agent in
+  a systemd user session, say), qifa never offered `IdentityFile` or
+  `~/.ssh/id_ed25519`, and every host failed with "unable to authenticate"
+  while `ssh` itself logged in. qifa now offers all of them in turn.
+
 ## v0.8.0 — 2026-11-30
 
 ### Added

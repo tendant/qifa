@@ -30,6 +30,10 @@ type HostStatus struct {
 	Rollback string    `json:"rollback,omitempty"`
 	Route    string    `json:"route,omitempty"`
 	Notes    []string  `json:"notes,omitempty"`
+	// Installed marks a native app that runs a program installed on the
+	// server rather than a release qifa uploaded: it has no versions to
+	// roll back to, by design.
+	Installed bool `json:"installed,omitempty"`
 }
 
 // MarshalJSON writes Err as the string "error", since an error value has no

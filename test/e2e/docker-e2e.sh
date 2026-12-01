@@ -308,8 +308,15 @@ load_check() {
   # A rollback renders today's env, so put the old value back first.
   load_start
   set_app_version zd1
-  "$BIN_DIR/qifa" rollback zd1
+  # --json, so the zero-downtime rollback also checks the event stream.
+  "$BIN_DIR/qifa" rollback zd1 --json > "$RUN_ROOT/rollback.jsonl"
   load_check zd2 zd1 "rollback"
+  head -n1 "$RUN_ROOT/rollback.jsonl" | grep -q '"type":"start".*"command":"rollback"' \
+    || { echo "FAIL: rollback --json does not start with a start event" >&2; cat "$RUN_ROOT/rollback.jsonl" >&2; exit 1; }
+  grep -q '"type":"event".*"event_type":"deployed"' "$RUN_ROOT/rollback.jsonl" \
+    || { echo "FAIL: rollback --json has no deployed event" >&2; cat "$RUN_ROOT/rollback.jsonl" >&2; exit 1; }
+  tail -n1 "$RUN_ROOT/rollback.jsonl" | grep -q '"type":"result".*"ok":true' \
+    || { echo "FAIL: rollback --json does not end with an ok result" >&2; cat "$RUN_ROOT/rollback.jsonl" >&2; exit 1; }
 
   # The live version again: replaced beside itself, not in place.
   load_start

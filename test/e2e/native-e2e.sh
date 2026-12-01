@@ -232,11 +232,13 @@ grep -q '^  "failed": 0' "$work/out" || { cat "$work/out"; fail "doctor --json f
 step "rollback (no version) goes to the most recently healthy: v1"
 qifa rollback
 expect_eq "$(app_get /version)" v1 "version after rollback"
-step "rollback v2 by name"
-qifa rollback v2
+step "rollback v2 by name, with --json"
+qifa rollback v2 --json >"$work/out"
 expect_eq "$(app_get /version)" v2 "version after rollback v2"
+tail -n1 "$work/out" | grep -q '"type":"result".*"ok":true' || { cat "$work/out"; fail "rollback --json result"; }
 step "rollback to never-healthy, crashing v3 is reverted"
-if qifa rollback v3 >"$work/out" 2>&1; then cat "$work/out"; fail "rollback to crashing v3 succeeded"; fi
+if qifa rollback v3 --json >"$work/out" 2>/dev/null; then cat "$work/out"; fail "rollback to crashing v3 succeeded"; fi
+tail -n1 "$work/out" | grep -q '"type":"result".*"ok":false' || { cat "$work/out"; fail "failed rollback --json result"; }
 expect_eq "$(app_get /version)" v2 "version after failed rollback"
 step "rollback to a missing version changes nothing"
 if qifa rollback nope >"$work/out" 2>&1; then fail "rollback to missing version succeeded"; fi

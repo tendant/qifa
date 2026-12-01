@@ -328,6 +328,12 @@ func firstOr(values []string, fallback string) string {
 	return fallback
 }
 
+// authMethods offers every key qifa can find, in one publickey method:
+// IdentityFile keys from ~/.ssh/config first, then the agent's, then the
+// default key files. One method, because Go's ssh client tries each method
+// kind once: with the agent as its own method, an agent holding no accepted
+// key (gpg-agent under systemd, say) ended authentication before the key
+// files were ever offered. OpenSSH tries them all, and so does qifa.
 func (c *Client) authMethods(resolved resolvedConfig) ([]gossh.AuthMethod, error) {
 	if c.cfg.Key != "" {
 		signer, err := privateKey(c.cfg.Key)
@@ -337,30 +343,43 @@ func (c *Client) authMethods(resolved resolvedConfig) ([]gossh.AuthMethod, error
 		return []gossh.AuthMethod{gossh.PublicKeys(signer)}, nil
 	}
 
-	var methods []gossh.AuthMethod
-	if agentMethod, err := agentAuthMethod(); err == nil {
-		methods = append(methods, agentMethod)
-	}
+	var fileSigners []gossh.Signer
 	if len(resolved.identityFiles) > 0 {
 		signers, err := signersFromFiles(resolved.identityFiles)
 		if err != nil {
 			return nil, err
 		}
-		if len(signers) > 0 {
-			methods = append(methods, gossh.PublicKeys(signers...))
-		}
+		fileSigners = append(fileSigners, signers...)
 	}
-	signers, err := defaultKeySigners()
+	defaults, err := defaultKeySigners()
 	if err != nil {
 		return nil, err
 	}
-	if len(signers) > 0 {
-		methods = append(methods, gossh.PublicKeys(signers...))
-	}
-	if len(methods) == 0 {
+	agentSigners, agentErr := agentSignersFunc()
+	if len(fileSigners) == 0 && len(defaults) == 0 && agentErr != nil {
 		return nil, fmt.Errorf("no SSH auth available: set config.ssh.key, configure SSH agent, or provide a default identity file")
 	}
-	return methods, nil
+	return []gossh.AuthMethod{gossh.PublicKeysCallback(func() ([]gossh.Signer, error) {
+		var all []gossh.Signer
+		seen := map[string]bool{}
+		add := func(signers []gossh.Signer) {
+			for _, s := range signers {
+				if k := string(s.PublicKey().Marshal()); !seen[k] {
+					seen[k] = true
+					all = append(all, s)
+				}
+			}
+		}
+		add(fileSigners)
+		if agentSigners != nil {
+			// An agent that fails to list its keys only loses its own keys.
+			if signers, err := agentSigners(); err == nil {
+				add(signers)
+			}
+		}
+		add(defaults)
+		return all, nil
+	})}, nil
 }
 
 func (c *Client) resolve(host string) (resolvedConfig, error) {
@@ -467,7 +486,8 @@ func signersFromFiles(paths []string) ([]gossh.Signer, error) {
 	return signers, nil
 }
 
-func agentAuthMethod() (gossh.AuthMethod, error) {
+// agentSignersFunc connects to $SSH_AUTH_SOCK and returns its key lister.
+func agentSignersFunc() (func() ([]gossh.Signer, error), error) {
 	socket := os.Getenv("SSH_AUTH_SOCK")
 	if socket == "" {
 		return nil, fmt.Errorf("SSH_AUTH_SOCK is not set")
@@ -476,7 +496,7 @@ func agentAuthMethod() (gossh.AuthMethod, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gossh.PublicKeysCallback(agent.NewClient(conn).Signers), nil
+	return agent.NewClient(conn).Signers, nil
 }
 
 func defaultKeySigners() ([]gossh.Signer, error) {

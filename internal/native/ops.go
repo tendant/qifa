@@ -281,6 +281,7 @@ func (d *Deployer) hostStatus(ctx context.Context, host string) fleet.HostStatus
 	}
 	h.Health = inv.Health
 	if installed {
+		h.Installed = true
 		h.Notes = append(h.Notes, fmt.Sprintf("runs %s, installed on the server (no releases to roll back to)", strings.Join(d.installedExecs(), ", ")))
 		return d.withRoute(ctx, host, h)
 	}

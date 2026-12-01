@@ -149,6 +149,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "deploy":
 		dryRun := false
 		allowDirty := false
+		asJSON := false
 		version := ""
 		rest := args[1:]
 		for i := 0; i < len(rest); i++ {
@@ -157,6 +158,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				dryRun = true
 			case "--allow-dirty":
 				allowDirty = true
+			case "--json":
+				asJSON = true
 			case "--version":
 				if i+1 >= len(rest) {
 					return errors.New("--version requires a value")
@@ -167,6 +170,15 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return fmt.Errorf("unknown flag %q", rest[i])
 			}
 		}
+		if asJSON {
+			if dryRun {
+				return errors.New("--json does not work with --dry-run yet")
+			}
+			return runJSON(ctx, stdout, configFile, "deploy", func(b backend) error {
+				b.PinVersion(version, allowDirty)
+				return b.Deploy(ctx)
+			})
+		}
 		return withBackend(ctx, stdout, stderr, configFile, func(b backend) error {
 			b.PinVersion(version, allowDirty)
 			if dryRun {
@@ -176,8 +188,23 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		})
 	case "rollback":
 		version := ""
-		if len(args) > 1 {
-			version = args[1]
+		asJSON := false
+		for _, a := range args[1:] {
+			switch {
+			case a == "--json":
+				asJSON = true
+			case strings.HasPrefix(a, "-"):
+				return fmt.Errorf("unknown flag %q", a)
+			case version != "":
+				return errors.New("usage: qifa rollback [version] [--json]")
+			default:
+				version = a
+			}
+		}
+		if asJSON {
+			return runJSON(ctx, stdout, configFile, "rollback", func(b backend) error {
+				return b.Rollback(ctx, version)
+			})
 		}
 		return withBackend(ctx, stdout, stderr, configFile, func(b backend) error {
 			return b.Rollback(ctx, version)
@@ -585,9 +612,22 @@ func doctorErr(b backend, r fleet.DoctorReport) error {
 // withBackend runs a command both modes support, against whichever mode the
 // config selects.
 func withBackend(ctx context.Context, stdout, stderr io.Writer, configFile string, fn func(backend) error) error {
+	return withBackendStore(ctx, stdout, stderr, configFile, nil, fn)
+}
+
+// withBackendStore is withBackend that first hands the audit store, the
+// mode and the service to prep, when set.
+func withBackendStore(ctx context.Context, stdout, stderr io.Writer, configFile string, prep func(store *state.Store, mode, service string), fn func(backend) error) error {
 	cfg, store, err := loadConfig(configFile)
 	if err != nil {
 		return err
+	}
+	if prep != nil {
+		mode := "docker"
+		if cfg.IsNative() {
+			mode = "native"
+		}
+		prep(store, mode, cfg.Service)
 	}
 	if cfg.IsNative() {
 		n, err := native.New(cfg, store, stdout, stderr)
@@ -625,8 +665,8 @@ var commands = [][2]string{
 	{"init [path] [--host <ssh host>] [--domain <name>] [--force]", "write a qifa.yaml that deploys as written; builds ./Dockerfile if there is one"},
 	{"version", "print the build version and commit"},
 	{"config", "validate the config and print it with defaults applied"},
-	{"deploy [--dry-run] [--version <v>] [--allow-dirty]", "build, ship, health-check, switch traffic, prune"},
-	{"rollback [version]", "run the previous version again, or the one named"},
+	{"deploy [--dry-run] [--version <v>] [--allow-dirty] [--json]", "build, ship, health-check, switch traffic, prune"},
+	{"rollback [version] [--json]", "run the previous version again, or the one named"},
 	{"stop", "stop the running container of each role on each host"},
 	{"start", "start the most recent container again"},
 	{"restart", "stop, then start"},
