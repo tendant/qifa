@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`qifa init` takes the rest of a first config as flags:** `--image` or
+  `--repo` (with `--ref`) for what to run, `--port`, `--health-path`,
+  `--service`, `--http` (serve `--domain` without a certificate, for a
+  private name such as nip.io), and `--env NAME=value` and
+  `--volume host:container`, which repeat. `--dry-run` prints the config
+  instead of writing it, and `--json` prints it with the notes for a tool
+  such as a setup form (see [docs/json.md](docs/json.md#init)). Without the
+  new flags, init writes what it wrote before.
+
 ## v0.9.0 — 2026-11-30
 
 ### Added

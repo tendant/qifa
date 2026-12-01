@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,7 +173,19 @@ func TestRunInitRejectsBadFlags(t *testing.T) {
 		{"--domain", "https://app.example.com"},
 		{"--host", "a b"},
 		{"--host"},
-		{"--port", "80"},
+		{"--port", "0"},
+		{"--port", "http"},
+		{"--bogus"},
+		{"--image", "nginx", "--repo", "git@github.com:a/b.git"},
+		{"--ref", "main"},
+		{"--http"},
+		{"--env", "NO_VALUE"},
+		{"--env", "1BAD=x"},
+		{"--env", "A=1", "--env", "A=2"},
+		{"--volume", "/data"},
+		{"--volume", "/data:relative"},
+		{"--health-path", "up"},
+		{"--service", "Bad_Name"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if err := Run(context.Background(), append([]string{"init", path}, args...), &stdout, &stderr); err == nil {
@@ -181,6 +194,70 @@ func TestRunInitRejectsBadFlags(t *testing.T) {
 		if _, err := os.Stat(path); err == nil {
 			t.Fatalf("%v: wrote %s", args, path)
 		}
+	}
+}
+
+// The flags a dashboard's setup form gives: a pulled image or a repo built
+// on the host, served over plain HTTP at a private name, with a health
+// path, volumes and env. --dry-run --json prints the config without writing
+// it; without --dry-run it is written, and loads as asked.
+func TestRunInitFromFlags(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ops", "glance")
+	path := filepath.Join(dir, "qifa.yaml")
+	args := []string{"init", path, "--host", "ubuntu@box", "--domain", "glance.10.0.0.1.nip.io", "--http",
+		"--image", "glanceapp/glance:latest", "--port", "8080", "--health-path", "/api/healthz",
+		"--volume", "/data/glance:/app/config", "--env", "TZ=UTC", "--env", "PORT=8080", "--env", "NOTE=a: b #c", "--json"}
+
+	var stdout, stderr bytes.Buffer
+	if err := Run(context.Background(), append(args, "--dry-run"), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var dry InitResult
+	if err := json.Unmarshal(stdout.Bytes(), &dry); err != nil {
+		t.Fatalf("%v\n%s", err, stdout.String())
+	}
+	if dry.Schema != 1 || dry.Written || dry.Service != "glance" || dry.Path != path || !strings.Contains(dry.Config, "glanceapp/glance:latest") || len(dry.Notes) == 0 {
+		t.Errorf("dry run: %+v", dry)
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Fatalf("--dry-run created %s", dir)
+	}
+
+	stdout.Reset()
+	if err := Run(context.Background(), append(args, "--service", "board"), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var res InitResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil || !res.Written || res.Service != "board" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := cfg.Servers["web"]
+	if cfg.Service != "board" || cfg.Image != "glanceapp/glance:latest" || cfg.Builder != nil && cfg.Builder.IsPerTarget() ||
+		cfg.SSH.User != "ubuntu" || web.Hosts[0] != "box" || web.AppPort != 8080 ||
+		cfg.Proxy.Host != "glance.10.0.0.1.nip.io" || cfg.Proxy.SSL || cfg.Healthcheck.Path != "/api/healthz" ||
+		len(web.Volumes) != 1 || web.Volumes[0] != "/data/glance:/app/config" ||
+		cfg.Env.Clear["TZ"] != "UTC" || cfg.Env.Clear["PORT"] != "8080" || cfg.Env.Clear["NOTE"] != "a: b #c" {
+		t.Errorf("unexpected config: %+v", cfg)
+	}
+
+	// A repo is built on each host at the ref.
+	path = filepath.Join(t.TempDir(), "ui", "qifa.yaml")
+	stdout.Reset()
+	if err := Run(context.Background(), []string{"init", path, "--host", "box", "--repo", "git@github.com:a/ui.git", "--ref", "main", "--port", "7788"}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = config.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Builder.IsPerTarget() || cfg.Builder.Repo != "git@github.com:a/ui.git" || cfg.Builder.Ref != "main" || cfg.Image != "ui" {
+		t.Errorf("repo config: image %q builder %+v", cfg.Image, cfg.Builder)
+	}
+	if !strings.Contains(stdout.String(), "needs read access to the repo") {
+		t.Errorf("output: %s", stdout.String())
 	}
 }
 

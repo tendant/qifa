@@ -9,6 +9,7 @@ dashboard or a CI script, with `--json`:
 | `qifa doctor --json` | [the doctor report](#doctor) |
 | `qifa deploy --json` | [run events](#deploy-and-rollback), one per line |
 | `qifa rollback [version] --json` | [run events](#deploy-and-rollback), one per line |
+| `qifa init [path] [flags] --json` | [what init wrote](#init) |
 
 With `--json`, stdout holds JSON and nothing else. For `status` and
 `doctor` it is one document, and progress and config warnings go to
@@ -159,3 +160,33 @@ status `RolledBack` from its first line, not only at the end. `log` lines
 pass through a pipe and may arrive just after the `deployment` and `event`
 lines recorded at the same moment. `--json` does not combine with
 `--dry-run` yet.
+
+## init
+
+`qifa init --json` prints what it wrote, as one document. With
+`--dry-run` it writes nothing and prints what it would write, so a setup
+form can show the config before saving it. Either way qifa loads the
+config first and fails, with the reason on stderr and exit status 1, when
+the flags make one it would reject.
+
+```json
+{
+  "schema": 1,
+  "path": "ops/glance/qifa.yaml",
+  "written": false,
+  "service": "glance",
+  "config": "# qifa.yaml: deploys as written once DNS for …\nservice: glance\n…",
+  "notes": [
+    "qifa connects to box over SSH as ubuntu, and needs Docker there, which qifa doesn't install; qifa doctor checks both",
+    "next: qifa deploy (qifa config shows what qifa reads)"
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `path` | the config file, as given |
+| `written` | `false` with `--dry-run` |
+| `service` | the service name in the config |
+| `config` | the config's text, exactly as written (or as it would be) |
+| `notes` | what to know before the first deploy, for people; the last one is the next step |

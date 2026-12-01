@@ -155,3 +155,50 @@ func TestStarterCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestYAMLScalar(t *testing.T) {
+	for in, want := range map[string]string{
+		"nginx:1.27":             "nginx:1.27",
+		"git@github.com:a/b.git": "git@github.com:a/b.git",
+		"/data/x:/app":           "/data/x:/app",
+		"8080":                   `"8080"`,
+		"true":                   `"true"`,
+		"":                       `""`,
+		"a: b":                   `"a: b"`,
+		"#x":                     `"#x"`,
+		"-x":                     `"-x"`,
+		"@x":                     `"@x"`,
+		"x y":                    `"x y"`,
+		`say "hi"`:               `"say \"hi\""`,
+	} {
+		if got := yamlScalar(in); got != want {
+			t.Errorf("%q: got %s, want %s", in, got, want)
+		}
+	}
+}
+
+// Every value the flags can carry reads back as given.
+func TestStarterFlagValuesRoundTrip(t *testing.T) {
+	s := Starter{Service: "app", Image: "reg.example.com:5000/app@sha256:abc", HealthPath: "/up?x=1",
+		Env:     []EnvVar{{"A", "true"}, {"B", "01"}, {"C", "x: y"}, {"D", ""}, {"E", "tab\there"}, {"F", "日本"}},
+		Volumes: []string{"/srv/a b:/data", "vol:/x:ro"}}
+	if err := s.Check(); err == nil {
+		t.Error("a volume with a space passed")
+	}
+	s.Volumes = s.Volumes[1:]
+	if err := s.Check(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadYAML(t, s.YAML())
+	if err != nil {
+		t.Fatalf("%v\n%s", err, s.YAML())
+	}
+	if cfg.Image != s.Image || cfg.Healthcheck.Path != s.HealthPath || cfg.Servers["web"].Volumes[0] != "vol:/x:ro" {
+		t.Errorf("got image %q path %q volumes %v", cfg.Image, cfg.Healthcheck.Path, cfg.Servers["web"].Volumes)
+	}
+	for _, e := range s.Env {
+		if got := cfg.Env.Clear[e.Name]; got != e.Value {
+			t.Errorf("env %s = %q, want %q", e.Name, got, e.Value)
+		}
+	}
+}

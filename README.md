@@ -105,6 +105,22 @@ existing file; pass `--force` to do that.
   Encrypt certificate. Point the name's DNS at the host and open ports 80 and
   443 first.
 
+- **`--image ghcr.io/org/app:1.4`:** pull that image instead.
+- **`--repo git@github.com:org/app.git --ref main`:** clone that repo on
+  each host and build its Dockerfile there. Each host needs read access to
+  the repo.
+- **`--port 8080`, `--health-path /up`:** what the app listens on, and the
+  route that must answer 2xx before a deploy counts.
+- **`--http`, with `--domain`:** serve the name over plain HTTP, with no
+  certificate. Use it for a name Let's Encrypt can't reach, such as a
+  nip.io name for a private address.
+- **`--env NAME=value`, `--volume /host/path:/container/path`:** plain
+  environment variables (`env.clear`) and mounts. Repeat them for more.
+- **`--service name`:** name the service yourself.
+- **`--dry-run`:** print the config instead of writing it. **`--json`**
+  prints the config and the notes as JSON (see
+  [docs/json.md](docs/json.md#init)).
+
 The service is named after the directory. So in a project with a Dockerfile:
 
 ```bash
@@ -430,7 +446,7 @@ refused, so write it as a list.
 
 ```text
 qifa help [command]              # all commands, or one; also <command> --help
-qifa init [path] [--force]       # write a starter qifa.yaml (never overwrites without --force)
+qifa init [path] [--force]       # write a starter qifa.yaml (never overwrites without --force; flags above)
 qifa version                     # build version + commit
 qifa config                      # validate (unknown keys are errors), print loaded+defaulted config
 

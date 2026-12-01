@@ -662,7 +662,7 @@ func withRuntime(ctx context.Context, stdout, stderr io.Writer, configFile, comm
 // commands is the usage table: the invocation, then what it does. Help for
 // one command is every row whose invocation starts with its name.
 var commands = [][2]string{
-	{"init [path] [--host <ssh host>] [--domain <name>] [--force]", "write a qifa.yaml that deploys as written; builds ./Dockerfile if there is one"},
+	{"init [path] [--host <ssh host>] [--domain <name> [--http]] [--image <ref> | --repo <url> [--ref <ref>]] [--service <name>] [--port <n>] [--health-path <path>] [--env NAME=value]... [--volume host:container]... [--force] [--dry-run] [--json]", "write a qifa.yaml that deploys as written; builds ./Dockerfile if there is one"},
 	{"version", "print the build version and commit"},
 	{"config", "validate the config and print it with defaults applied"},
 	{"deploy [--dry-run] [--version <v>] [--allow-dirty] [--json]", "build, ship, health-check, switch traffic, prune"},
