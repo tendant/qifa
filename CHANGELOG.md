@@ -4,9 +4,10 @@
 
 ### Added
 
-- **Docker image `wang/qifa`** (linux/amd64 and linux/arm64), pushed by the
-  release workflow for each tag: the release's Linux binary with git,
-  OpenSSH, sops and age. Tagged `vX.Y.Z`, `vX.Y` and `latest`.
+- **A Dockerfile for a qifa image** (`wang/qifa`): a release's Linux
+  binary with git, OpenSSH, sops and age. Pushing it to Docker Hub is a
+  manual workflow (`docker.yml`) that takes a published release's own
+  binaries; tag releases don't push it.
 
 ## v0.10.0 — 2026-12-01
 

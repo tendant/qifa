@@ -10,10 +10,7 @@ name: Release
 # check that it was built by this workflow from this repository:
 #   gh attestation verify qifa-linux-amd64 --repo tendant/qifa
 #
-# The Linux binaries then go into the Docker Hub image wang/qifa (amd64 and
-# arm64), tagged with the version (v0.10.1), its minor (v0.10) and latest;
-# a prerelease gets only its own tag. Pushing needs the repository secret
-# DOCKERHUB_TOKEN, an access token of the Docker Hub user wang.
+# The Docker image is a separate, manual step: see docker.yml.
 
 on:
   push:
@@ -73,33 +70,3 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/qifa-* dist/SHA256SUMS \
             --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag $prerelease
-
-      - name: Set Up QEMU
-        uses: docker/setup-qemu-action@v4
-
-      - name: Set Up Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log In to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: wang
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Image Tags
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: wang/qifa
-          tags: |
-            type=semver,pattern=v{{version}}
-            type=semver,pattern=v{{major}}.{{minor}}
-
-      - name: Push Image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
