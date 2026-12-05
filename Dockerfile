@@ -12,7 +12,7 @@
 FROM alpine:3.22
 ARG TARGETARCH
 RUN apk add --no-cache ca-certificates git openssh-client sops age
-COPY dist/qifa-linux-${TARGETARCH} /usr/local/bin/qifa
+COPY --chmod=0755 dist/qifa-linux-${TARGETARCH} /usr/local/bin/qifa
 WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/qifa"]
 CMD ["--help"]
