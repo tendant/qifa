@@ -60,6 +60,20 @@ go install github.com/tendant/qifa/cmd/qifa@v0.10.0
 qifa version
 ```
 
+From v0.10.1 on, each release is also a Docker image,
+[`wang/qifa`](https://hub.docker.com/r/wang/qifa) (amd64 and arm64), holding
+the same Linux binary plus git, OpenSSH, sops and age, for running qifa
+from CI or a container. Mount the config's directory at `/work` and your
+SSH keys (or an agent) for the hosts:
+
+```bash
+docker run --rm -v "$PWD":/work -v ~/.ssh:/root/.ssh:ro wang/qifa:v0.10.1 status
+```
+
+It has no docker CLI, so it can't run `builder: local` builds; builds on
+the hosts and pulled images work. Tags: `v0.10.1`, `v0.10` (the latest
+patch) and `latest`.
+
 Or from a checkout, which stamps the version from git:
 
 ```bash

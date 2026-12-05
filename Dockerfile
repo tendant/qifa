@@ -1,0 +1,18 @@
+# The qifa release as a container image (wang/qifa), for running deploys
+# from CI or another container. It holds the release binary itself, so
+# `make dist` comes first; the release workflow builds and pushes it for
+# each tag:
+#
+#   make dist VERSION=v0.10.1 && docker build -t qifa .
+#   docker run --rm -v "$PWD":/work -v ~/.ssh:/root/.ssh:ro qifa status
+#
+# Besides qifa: git (repo builds and dirty checks), openssh-client (git over
+# SSH), sops and age (env.secret_command). No docker CLI, so builder: local
+# doesn't work here; per_target builds and pulled images do.
+FROM alpine:3.22
+ARG TARGETARCH
+RUN apk add --no-cache ca-certificates git openssh-client sops age
+COPY dist/qifa-linux-${TARGETARCH} /usr/local/bin/qifa
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/qifa"]
+CMD ["--help"]

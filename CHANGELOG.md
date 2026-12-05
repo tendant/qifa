@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Docker image `wang/qifa`** (linux/amd64 and linux/arm64), pushed by the
+  release workflow for each tag: the release's Linux binary with git,
+  OpenSSH, sops and age. Tagged `vX.Y.Z`, `vX.Y` and `latest`.
+
 ## v0.10.0 — 2026-12-01
 
 ### Added
