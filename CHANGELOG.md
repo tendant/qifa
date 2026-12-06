@@ -1,13 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.10.1 — 2026-12-06
 
 ### Added
 
-- **A Dockerfile for a qifa image** (`wang/qifa`): a release's Linux
-  binary with git, OpenSSH, sops and age. Pushing it to Docker Hub is a
-  manual workflow (`docker.yml`) that takes a published release's own
-  binaries; tag releases don't push it.
+- **A Docker image, `wang/qifa`** (linux/amd64 and linux/arm64): a
+  release's own Linux binary with git, OpenSSH, sops and age, for running
+  qifa from CI or a container. Images are pushed by hand, not by tag
+  releases: `scripts/docker-release.sh vX.Y.Z`, or the manual Docker Image
+  workflow. Tagged `vX.Y.Z`, `vX.Y` and `latest`.
 
 ## v0.10.0 — 2026-12-01
 
