@@ -1,7 +1,8 @@
 # The qifa release as a container image (wang/qifa), for running deploys
 # from CI or another container. It holds the release binary itself, so
-# `make dist` comes first. Pushing to Docker Hub is manual (docker.yml,
-# which uses the published release's binaries):
+# `make dist` comes first. Pushing to Docker Hub is manual, with the
+# published release's binaries: scripts/docker-release.sh vX.Y.Z from a
+# machine logged in as wang, or the Docker Image workflow (docker.yml).
 #
 #   make dist VERSION=v0.10.1 && docker build -t qifa .
 #   docker run --rm -v "$PWD":/work -v ~/.ssh:/root/.ssh:ro qifa status
