@@ -226,7 +226,11 @@ proxy upgrade` (state volume preserved, routes survive).
 
 No build, just pull and run. Image must include `:tag` or `@digest`. The
 tag is resolved to the actual registry digest at deploy time so rollback
-works even with floating tags like `:latest`.
+works even with floating tags like `:latest`. The version is that digest
+plus a short hash of the config that shapes the containers (`1699d99cb4b9-
+3f2a1bc`), so changing only the env, volumes or command is a new version
+too, and `qifa rollback` can undo it. `qifa rollback 1699d99cb4b9` takes the
+digest part alone when only one version starts with it.
 
 ```yaml
 service: nginx
@@ -553,8 +557,10 @@ labels at `docker run` time. All discovery (which container is active, what
 was the previous version, what's stale) is answered by `docker ps` filtered
 by those labels — Docker is the source of truth, not an on-disk index.
 Stopped versions are kept around as rollback candidates (subject to
-`prune.retain`, default 5). `qifa rollback <version>` re-runs the
-container with that label. `.qifa/state.jsonl` is an append-only audit log
+`prune.retain`, default 5). `qifa rollback <version>` starts that
+version's stopped container again as it was, with the env, command and
+mounts it ran with; only if it is gone does it create one from the image
+with the current config. `.qifa/state.jsonl` is an append-only audit log
 only — every command works without it.
 
 ## Roles And Rollouts

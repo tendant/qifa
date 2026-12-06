@@ -280,8 +280,8 @@ func TestDeployerExternalImageSkipsBuild(t *testing.T) {
 		t.Fatal("expected at least one deployment record")
 	}
 	last := deployments[len(deployments)-1]
-	if matched, _ := regexp.MatchString(`^[0-9a-f]{12}$`, last.Version); !matched {
-		t.Fatalf("expected version to be a 12-char short digest, got %q", last.Version)
+	if matched, _ := regexp.MatchString(`^[0-9a-f]{12}-[0-9a-f]{7}$`, last.Version); !matched {
+		t.Fatalf("expected version to be the short digest and the config's fingerprint, got %q", last.Version)
 	}
 	wantImagePrefix := "nginx@sha256:"
 	if !strings.HasPrefix(last.Image, wantImagePrefix) {
@@ -1663,6 +1663,12 @@ case "$cmd" in
     fi
     name="$1"
     case "$fmt" in
+      *State.FinishedAt*)
+        for n in "$@"; do
+          f="$(awk -F= '/^finished=/{print $2}' "$state/containers/$n" 2>/dev/null)"
+          printf '%%s /%%s\n' "${f:-0001-01-01T00:00:00Z}" "$n"
+        done
+        ;;
       *State.Status*)
         # As docker does: a missing container is an error, not empty output.
         if [ ! -f "$state/containers/$name" ]; then
@@ -1723,6 +1729,12 @@ case "$cmd" in
       # suffix, so the edit silently fails and the container stays "running"
       # — which the next deploy sweep then removes as an orphan.
       sed 's/^state=.*/state=exited/' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+      # When it stopped, as docker records it (.State.FinishedAt): a
+      # counter keeps successive stops in order.
+      n=$(( $(cat "$state/stop_seq" 2>/dev/null || echo 0) + 1 ))
+      echo "$n" > "$state/stop_seq"
+      grep -v '^finished=' "$file" > "$file.tmp"; mv "$file.tmp" "$file"
+      printf 'finished=2026-04-25T11:%%02d:%%02dZ\n' $((n / 60)) $((n %% 60)) >> "$file"
     fi
     ;;
   start)
@@ -2132,5 +2144,153 @@ func TestAlternateNameOnlyAppends(t *testing.T) {
 	}
 	if got := alternateName("app-web-v1-r"); got != "app-web-v1-r-r" {
 		t.Fatalf("alternateName of a version ending in -r = %s", got)
+	}
+}
+
+// A change to a pulled image's config alone (its env here) is a new version:
+// the container it replaces stays, and a rollback starts that container
+// again as it was, with its old env, instead of creating one from the image
+// with the current config. Afterwards the rolled-back container is the one
+// the proxy, `qifa start` and re-registering pick, though it is older than
+// the stopped one it replaced.
+func TestRollbackRestoresAConfigOnlyChange(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	env := newIntegrationEnv(t)
+	cfg := env.config(t, config.BuilderHostPerTarget, "local", "nginx:1.27-alpine", config.Registry{})
+	cfg.Builder = nil
+	delete(cfg.Servers, "worker")
+	cfg.Accessories = nil
+	server := cfg.Servers["web"]
+	server.Port = 0
+	cfg.Servers["web"] = server
+	cfg.Env.Clear = map[string]string{"GREETING": "one"}
+
+	store, err := state.NewStore(filepath.Join(env.root, ".qifa", "state.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	deployer, err := New(cfg, store, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deployer.ProxyBoot(ctx); err != nil {
+		t.Fatalf("proxy boot: %v", err)
+	}
+	callsLog := filepath.Join(env.stateDir, "docker_calls.log")
+	containers := filepath.Join(env.stateDir, "containers")
+	fail := func(what string, err error) {
+		t.Helper()
+		t.Fatalf("%s: %v\nstdout:\n%s\nstderr:\n%s\ndocker calls:\n%s", what, err, stdout.String(), stderr.String(), readIfExists(callsLog))
+	}
+	lastVersion := func() string {
+		deployments, _, err := store.Snapshot()
+		if err != nil || len(deployments) == 0 {
+			t.Fatalf("no deployments: %v", err)
+		}
+		return deployments[len(deployments)-1].Version
+	}
+	stateOf := func(version string) string {
+		data, err := os.ReadFile(filepath.Join(containers, "testapp-web-"+version))
+		if err != nil {
+			return "gone"
+		}
+		for _, l := range strings.Split(string(data), "\n") {
+			if v, ok := strings.CutPrefix(l, "state="); ok {
+				return v
+			}
+		}
+		return "?"
+	}
+	lastTarget := func() string {
+		calls := strings.Split(readIfExists(filepath.Join(env.stateDir, "proxy_calls.log")), "\n")
+		for i := len(calls) - 1; i >= 0; i-- {
+			f := strings.Fields(calls[i])
+			if len(f) > 2 && f[1] == "deploy" {
+				for j, a := range f {
+					if a == "--target" && j+1 < len(f) {
+						return strings.SplitN(f[j+1], ":", 2)[0]
+					}
+				}
+			}
+		}
+		return ""
+	}
+
+	if err := deployer.Deploy(ctx); err != nil {
+		fail("first deploy", err)
+	}
+	v1 := lastVersion()
+	cfg.Env.Clear["GREETING"] = "two"
+	if err := deployer.Deploy(ctx); err != nil {
+		fail("second deploy", err)
+	}
+	v2 := lastVersion()
+	digest1, _, _ := strings.Cut(v1, "-")
+	digest2, _, _ := strings.Cut(v2, "-")
+	if v1 == v2 || digest1 != digest2 {
+		t.Fatalf("an env change should be a new version of the same image: %s then %s", v1, v2)
+	}
+	if stateOf(v1) != "exited" || stateOf(v2) != "running" {
+		t.Fatalf("after the second deploy: %s %s, %s %s", v1, stateOf(v1), v2, stateOf(v2))
+	}
+
+	// A digest prefix names a version only when it names one.
+	if err := deployer.Rollback(ctx, digest1); err == nil || !strings.Contains(err.Error(), "matches") {
+		t.Fatalf("rollback to an ambiguous prefix: %v", err)
+	}
+
+	_ = os.Remove(callsLog)
+	if err := deployer.Rollback(ctx, ""); err != nil {
+		fail("rollback", err)
+	}
+	calls := readIfExists(callsLog)
+	if !strings.Contains(calls, "start testapp-web-"+v1+"\n") {
+		t.Fatalf("rollback didn't start the old container:\n%s", calls)
+	}
+	if strings.Contains(calls, "--name testapp-web-"+v1+" ") {
+		t.Fatalf("rollback created %s anew instead of starting it as it was:\n%s", v1, calls)
+	}
+	data, _ := os.ReadFile(filepath.Join(containers, "testapp-web-"+v1))
+	envFile := ""
+	for _, l := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(l, "envfile="); ok {
+			envFile = v
+		}
+	}
+	if envFile != "/tmp/testapp-web-"+v1+".env" {
+		t.Fatalf("the rolled-back container has env file %q", envFile)
+	}
+	if stateOf(v1) != "running" || stateOf(v2) != "exited" || lastTarget() != "testapp-web-"+v1 {
+		t.Fatalf("after rollback: %s %s, %s %s, proxy -> %s", v1, stateOf(v1), v2, stateOf(v2), lastTarget())
+	}
+
+	if _, err := deployer.ReregisterProxy(ctx); err != nil {
+		fail("reregister", err)
+	}
+	if lastTarget() != "testapp-web-"+v1 {
+		t.Fatalf("re-registering routed to %s, not the running %s", lastTarget(), v1)
+	}
+
+	// Stopped and started again, it is the rolled-back version that comes
+	// back, not the newer container.
+	if err := deployer.Stop(ctx); err != nil {
+		fail("stop", err)
+	}
+	if err := deployer.Start(ctx); err != nil {
+		fail("start", err)
+	}
+	if stateOf(v1) != "running" || stateOf(v2) != "exited" || lastTarget() != "testapp-web-"+v1 {
+		t.Fatalf("after stop and start: %s %s, %s %s, proxy -> %s", v1, stateOf(v1), v2, stateOf(v2), lastTarget())
+	}
+
+	// Forward again by the full version.
+	if err := deployer.Rollback(ctx, v2); err != nil {
+		fail("rollback to "+v2, err)
+	}
+	if stateOf(v2) != "running" || stateOf(v1) != "exited" || lastTarget() != "testapp-web-"+v2 {
+		t.Fatalf("after rolling forward: %s %s, %s %s, proxy -> %s", v1, stateOf(v1), v2, stateOf(v2), lastTarget())
 	}
 }

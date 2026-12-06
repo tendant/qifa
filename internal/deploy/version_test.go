@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/tendant/qifa/internal/config"
 )
 
 // gitRepo makes a temp git repo with one commit and moves the test into it.
@@ -100,5 +102,50 @@ func TestResolveVersionWithoutGitFallsBackToTimestamp(t *testing.T) {
 	}
 	if err == nil && got == "" {
 		t.Fatal("want a version, got empty")
+	}
+}
+
+// The fingerprint in a pulled image's version changes with what shapes the
+// containers, and only with that.
+func TestConfigFingerprint(t *testing.T) {
+	base := func() *config.Config {
+		return &config.Config{
+			Service: "app",
+			Image:   "nginx:1",
+			Servers: map[string]config.Server{"web": {Hosts: []string{"a"}, AppPort: 80, Volumes: []string{"/d:/d"}}},
+			Env:     config.Env{Clear: map[string]string{"A": "1", "B": "2"}, Secret: []string{"S"}},
+		}
+	}
+	fp := configFingerprint(base())
+	if len(fp) != 7 || fp != configFingerprint(base()) {
+		t.Fatalf("fingerprint %q is not stable", fp)
+	}
+	same := map[string]func(*config.Config){
+		"another host":  func(c *config.Config) { s := c.Servers["web"]; s.Hosts = []string{"a", "b"}; c.Servers["web"] = s },
+		"another image": func(c *config.Config) { c.Image = "nginx:2" }, // the digest covers it
+		"a proxy host":  func(c *config.Config) { c.Proxy.Host = "app.example.com" },
+	}
+	differs := map[string]func(*config.Config){
+		"an env value":   func(c *config.Config) { c.Env.Clear["A"] = "9" },
+		"a secret name":  func(c *config.Config) { c.Env.Secret = append(c.Env.Secret, "T") },
+		"secret_command": func(c *config.Config) { c.Env.SecretCommand = "sops -d s.env" },
+		"a volume":       func(c *config.Config) { s := c.Servers["web"]; s.Volumes = nil; c.Servers["web"] = s },
+		"the app port":   func(c *config.Config) { s := c.Servers["web"]; s.AppPort = 81; c.Servers["web"] = s },
+		"another role":   func(c *config.Config) { c.Servers["worker"] = config.Server{Hosts: []string{"a"}} },
+		"the network":    func(c *config.Config) { c.ProxyBoot.Network = "other" },
+	}
+	for name, change := range same {
+		c := base()
+		change(c)
+		if configFingerprint(c) != fp {
+			t.Errorf("%s changed the fingerprint", name)
+		}
+	}
+	for name, change := range differs {
+		c := base()
+		change(c)
+		if configFingerprint(c) == fp {
+			t.Errorf("%s left the fingerprint as it was", name)
+		}
 	}
 }

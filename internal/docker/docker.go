@@ -711,6 +711,38 @@ func (r *Remote) StartContainer(ctx context.Context, host, name string) error {
 	return err
 }
 
+// LastStopped is the one of names that stopped most recently, by docker's
+// own record (.State.FinishedAt), or "" when none has stopped yet. Creation
+// order can't say this: a rollback restarts an older container.
+func (r *Remote) LastStopped(ctx context.Context, host string, names []string) (string, error) {
+	if len(names) == 0 {
+		return "", nil
+	}
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = shellQuote(n)
+	}
+	out, err := r.client.Run(ctx, host, "docker inspect -f '{{.State.FinishedAt}} {{.Name}}' "+strings.Join(quoted, " "))
+	if err != nil {
+		return "", err
+	}
+	best, bestAt := "", time.Time{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		at, name, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil || t.IsZero() || t.Year() < 2000 {
+			continue // never stopped: docker reports 0001-01-01
+		}
+		if best == "" || t.After(bestAt) {
+			best, bestAt = strings.TrimPrefix(name, "/"), t
+		}
+	}
+	return best, nil
+}
+
 func (r *Remote) PruneDanglingImages(ctx context.Context, host, service string) error {
 	cmd := "docker image prune --force --filter " + shellQuote("label="+LabelService+"="+service) + " >/dev/null"
 	_, err := r.client.Run(ctx, host, cmd)

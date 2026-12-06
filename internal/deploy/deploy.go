@@ -2,6 +2,9 @@ package deploy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -260,7 +263,7 @@ func (d *Deployer) uniqueHosts() []string {
 func (d *Deployer) rolloutRole(ctx context.Context, deployment state.Deployment, role string, server config.Server, imageRef string, envFile []byte) error {
 	buildOnHost := d.cfg.Builder.IsPerTarget()
 	return fleet.Batches(ctx, server.Hosts, d.cfg.Rollout, nil, func(ctx context.Context, host string) error {
-		err := d.deployHost(ctx, deployment, role, host, server, imageRef, envFile, buildOnHost)
+		err := d.deployHost(ctx, deployment, role, host, server, imageRef, envFile, buildOnHost, "")
 		// With several hosts, say which one failed.
 		if err != nil && len(server.Hosts) > 1 {
 			return fmt.Errorf("%s: %w", host, err)
@@ -269,8 +272,16 @@ func (d *Deployer) rolloutRole(ctx context.Context, deployment state.Deployment,
 	})
 }
 
-func (d *Deployer) deployHost(ctx context.Context, deployment state.Deployment, role, host string, server config.Server, imageRef string, envFile []byte, buildOnHost bool) error {
+// deployHost puts deployment's version live on one host for one role. With
+// reuse, the name of an existing (stopped) container of that version, it
+// starts that container as it is, with its own env and settings, instead of
+// creating one from imageRef: what a rollback does when the container it goes
+// back to is still there.
+func (d *Deployer) deployHost(ctx context.Context, deployment state.Deployment, role, host string, server config.Server, imageRef string, envFile []byte, buildOnHost bool, reuse string) error {
 	containerName := d.containerName(role, deployment.Version)
+	if reuse != "" {
+		containerName = reuse
+	}
 	appPort := d.appPort(role, server)
 	useProxy := serverUsesProxy(role, server)
 
@@ -309,15 +320,22 @@ func (d *Deployer) deployHost(ctx context.Context, deployment state.Deployment, 
 	// names. The old container cannot be renamed out of the way: the proxy
 	// reaches it by name, so renaming it would break the route it is serving.
 	overlaps := useProxy && len(server.ExtraPorts) == 0
-	if overlaps && previousContainer == containerName {
+	if reuse == "" && overlaps && previousContainer == containerName {
 		containerName = alternateName(containerName)
 	}
 	sameVersion := previousContainer != "" && previous.Version == deployment.Version
+	// Reusing the container that is already serving: nothing to start or
+	// stop, only the route and the checks below.
+	alreadyLive := reuse != "" && previousContainer == reuse
 	remoteEnv := fmt.Sprintf("/tmp/%s.env", containerName)
-	if err := d.ssh.Upload(ctx, host, remoteEnv, envFile, 0o600); err != nil {
-		return err
+	if reuse == "" {
+		if err := d.ssh.Upload(ctx, host, remoteEnv, envFile, 0o600); err != nil {
+			return err
+		}
 	}
-	if buildOnHost {
+	if reuse != "" {
+		// The container has its image already.
+	} else if buildOnHost {
 		if err := d.updateStatus(deployment, state.StatusBuilding); err != nil {
 			return err
 		}
@@ -370,7 +388,7 @@ func (d *Deployer) deployHost(ctx context.Context, deployment state.Deployment, 
 	//
 	// When the version is unchanged the old container goes here too, for the
 	// same reasons; only an overlapping role keeps it until the switch.
-	if previousContainer != "" && !overlaps {
+	if previousContainer != "" && !overlaps && !alreadyLive {
 		reason := "it holds the service alias and would otherwise share it"
 		if !useProxy && server.Port > 0 || len(server.ExtraPorts) > 0 {
 			reason = "it holds a published host port"
@@ -410,12 +428,22 @@ func (d *Deployer) deployHost(ctx context.Context, deployment state.Deployment, 
 		docker.LabelRole:    role,
 		docker.LabelVersion: deployment.Version,
 	}
-	if err := d.remoteDocker.StopAndRemove(ctx, host, containerName); err != nil {
-		return err
-	}
-	if err := d.remoteDocker.RunContainer(ctx, host, containerName, imageRef, remoteEnv, server.Cmd.ShellString(), containerNetwork, labels, server.Volumes, publishedPort, containerPort, server.Privileged, server.GPUs, server.ExtraPorts, networkAliases, server.Networks); err != nil {
-		_ = d.remoteDocker.StopAndRemove(ctx, host, containerName)
-		return err
+	switch {
+	case alreadyLive:
+		d.log.Printf("%s is already the one serving on %s", containerName, host)
+	case reuse != "":
+		d.log.Printf("starting %s on %s as it was (its own env and settings)", containerName, host)
+		if err := d.remoteDocker.StartContainer(ctx, host, containerName); err != nil {
+			return err
+		}
+	default:
+		if err := d.remoteDocker.StopAndRemove(ctx, host, containerName); err != nil {
+			return err
+		}
+		if err := d.remoteDocker.RunContainer(ctx, host, containerName, imageRef, remoteEnv, server.Cmd.ShellString(), containerNetwork, labels, server.Volumes, publishedPort, containerPort, server.Privileged, server.GPUs, server.ExtraPorts, networkAliases, server.Networks); err != nil {
+			_ = d.remoteDocker.StopAndRemove(ctx, host, containerName)
+			return err
+		}
 	}
 	if err := d.updateStatus(deployment, state.StatusHealthChecking); err != nil {
 		return err
@@ -543,7 +571,18 @@ func (d *Deployer) Rollback(ctx context.Context, version string) error {
 	for _, role := range orderedRoles(d.cfg.Servers) {
 		server := d.cfg.Servers[role]
 		for _, host := range server.Hosts {
-			if err := d.deployHost(ctx, deployment, role, host, server, prevImage, envFile, false); err != nil {
+			// The version's own container, when the host still has it, goes
+			// back as it was: its env, command and mounts are what that
+			// version ran with. Only when it is gone (pruned, removed) is one
+			// created from the image, with the config as it is now.
+			reuse, err := d.containerOfVersion(ctx, host, role, prevVersion)
+			if err != nil {
+				return err
+			}
+			if reuse == "" {
+				d.log.Printf("no %s container of %s left on %s: creating one from %s with the current config", role, prevVersion, host, prevImage)
+			}
+			if err := d.deployHost(ctx, deployment, role, host, server, prevImage, envFile, false, reuse); err != nil {
 				return err
 			}
 		}
@@ -551,14 +590,43 @@ func (d *Deployer) Rollback(ctx context.Context, version string) error {
 	if err := d.updateStatus(deployment, state.StatusRolledBack); err != nil {
 		return err
 	}
-	d.log.Printf("rolled back to %s", prevImage)
+	d.log.Printf("rolled back to %s (%s)", prevVersion, prevImage)
 	return nil
+}
+
+// containerOfVersion is the name of host's container of version for role,
+// preferring a running one, or "" when it has none.
+func (d *Deployer) containerOfVersion(ctx context.Context, host, role, version string) (string, error) {
+	containers, err := d.remoteDocker.ListContainersByService(ctx, host, d.cfg.Service, role)
+	if err != nil {
+		return "", err
+	}
+	name := ""
+	for _, c := range containers {
+		if c.Version != version {
+			continue
+		}
+		if c.State == "running" || c.State == "restarting" {
+			return c.Name, nil
+		}
+		if name == "" {
+			name = c.Name
+		}
+	}
+	return name, nil
 }
 
 // findVersion locates an existing labeled container with the given version on
 // every host of every role. Returns the version+image if found on every host;
 // errors if any host is missing a container with that version.
+//
+// A pulled image's version is "<digest>-<config>"; the digest part alone
+// names it too, when only one version starts with it.
 func (d *Deployer) findVersion(ctx context.Context, version string) (string, string, error) {
+	version, err := d.expandVersion(ctx, version)
+	if err != nil {
+		return "", "", err
+	}
 	image := ""
 	for _, role := range orderedRoles(d.cfg.Servers) {
 		server := d.cfg.Servers[role]
@@ -586,6 +654,44 @@ func (d *Deployer) findVersion(ctx context.Context, version string) (string, str
 		return "", "", fmt.Errorf("version %q not found", version)
 	}
 	return version, image, nil
+}
+
+// expandVersion turns a version prefix ending at a "-" boundary ("1699d99cb4b9"
+// for "1699d99cb4b9-3f2a1bc") into the one full version it names, when no
+// container has exactly the version given. Several matches are an error that
+// lists them.
+func (d *Deployer) expandVersion(ctx context.Context, version string) (string, error) {
+	matches := map[string]bool{}
+	for _, role := range orderedRoles(d.cfg.Servers) {
+		for _, host := range d.cfg.Servers[role].Hosts {
+			containers, err := d.remoteDocker.ListContainersByService(ctx, host, d.cfg.Service, role)
+			if err != nil {
+				return "", err
+			}
+			for _, c := range containers {
+				if c.Version == version {
+					return version, nil
+				}
+				if strings.HasPrefix(c.Version, version+"-") {
+					matches[c.Version] = true
+				}
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return version, nil // findVersion reports it missing
+	case 1:
+		for v := range matches {
+			return v, nil
+		}
+	}
+	list := make([]string, 0, len(matches))
+	for v := range matches {
+		list = append(list, v)
+	}
+	sort.Strings(list)
+	return "", fmt.Errorf("version %q matches %s: name one of them", version, strings.Join(list, ", "))
 }
 
 func (d *Deployer) findPreviousVersion(ctx context.Context) (string, string, error) {
@@ -656,8 +762,25 @@ func (d *Deployer) Start(ctx context.Context) error {
 			if len(containers) == 0 {
 				return fmt.Errorf("no container found for %s/%s on %s", d.cfg.Service, role, host)
 			}
+			// One already running is the one to keep. Otherwise the one that
+			// stopped last is what was serving (after a rollback, that can be
+			// older than the newest container); creation order is the fallback.
 			top := containers[0]
-			if top.State != "running" && top.State != "restarting" {
+			running := false
+			for _, c := range containers {
+				if c.State == "running" || c.State == "restarting" {
+					top, running = c, true
+					break
+				}
+			}
+			if !running {
+				names := make([]string, len(containers))
+				for i, c := range containers {
+					names[i] = c.Name
+				}
+				if last, err := d.remoteDocker.LastStopped(ctx, host, names); err == nil && last != "" {
+					top.Name = last
+				}
 				if err := d.remoteDocker.StartContainer(ctx, host, top.Name); err != nil {
 					return err
 				}
@@ -697,14 +820,23 @@ func (d *Deployer) ReregisterProxy(ctx context.Context) (int, error) {
 			if err != nil {
 				return n, err
 			}
-			if len(containers) == 0 || containers[0].State != "running" {
+			// The running one, not the newest: a rollback restarts an older
+			// container and leaves newer ones stopped.
+			live := ""
+			for _, c := range containers {
+				if c.State == "running" {
+					live = c.Name
+					break
+				}
+			}
+			if live == "" {
 				d.log.Printf("no running %s/%s container on %s; not re-registered", d.cfg.Service, role, host)
 				continue
 			}
-			if err := d.proxy.Deploy(ctx, host, proxy.Target{Service: d.cfg.Service, Host: containers[0].Name, Port: appPort}); err != nil {
+			if err := d.proxy.Deploy(ctx, host, proxy.Target{Service: d.cfg.Service, Host: live, Port: appPort}); err != nil {
 				return n, err
 			}
-			d.log.Printf("re-registered %s on %s", containers[0].Name, host)
+			d.log.Printf("re-registered %s on %s", live, host)
 			n++
 		}
 	}
@@ -903,7 +1035,7 @@ func (d *Deployer) resolveImage(ctx context.Context) (imageRef, version string, 
 		if err != nil {
 			return "", "", err
 		}
-		return d.cfg.Image, v, nil
+		return d.cfg.Image, v + "-" + configFingerprint(d.cfg), nil
 	}
 	first := hosts[0]
 	if err := d.remoteDocker.EnsureDocker(ctx, first); err != nil {
@@ -927,7 +1059,33 @@ func (d *Deployer) resolveImage(ctx context.Context) (imageRef, version string, 
 		return "", "", err
 	}
 	repo := config.ImageRepo(d.cfg.Image)
-	return repo + "@" + digest, shortDigest(digest), nil
+	return repo + "@" + digest, shortDigest(digest) + "-" + configFingerprint(d.cfg), nil
+}
+
+// configFingerprint is a short hash of the settings that shape the
+// containers a deploy starts: each role's server settings (but not its host
+// list) and the env, as written in the config, plus the network they join.
+// It is part of a pulled or local image's version, so a change to the
+// config alone is a new version: the container it replaces stays as a
+// rollback target instead of being replaced in place. Secret values are not
+// in the config and are not hashed; secret names and secret_command are.
+func configFingerprint(cfg *config.Config) string {
+	servers := map[string]config.Server{}
+	for role, s := range cfg.Servers {
+		s.Hosts = nil
+		servers[role] = s
+	}
+	b, err := json.Marshal(struct {
+		Servers map[string]config.Server
+		Env     config.Env
+		Network string
+	}{servers, cfg.Env, cfg.ProxyBoot.Network})
+	if err != nil {
+		// Only unmarshalable types fail, and the config has none.
+		panic(err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:7]
 }
 
 // pullImage fetches imageRef on host unless the host already has it and the

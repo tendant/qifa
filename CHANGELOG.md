@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A config-only change can be rolled back.** A pulled (or `source:
+  local`) image's version was its digest alone, so changing just the env,
+  volumes or command redeployed the same version in place and left nothing
+  to roll back to. The version is now the digest plus a short hash of the
+  config that shapes the containers (`1699d99cb4b9-3f2a1bc`; secret values
+  aren't hashed), so such a change is a new version. Each service's next
+  deploy after upgrading gets a version in the new form.
+- **`qifa rollback` restores the old container as it was.** It starts the
+  target version's stopped container again, with the env, command and
+  mounts that version ran with, rather than creating one from its image
+  with the current config, which kept a config change in place. Only a
+  version whose container is gone is created afresh, as before.
+- `qifa rollback <digest>` takes the digest part of a version when only one
+  version starts with it.
+- After such a rollback, `qifa start` brings back the container that was
+  running (the one that stopped last, not the newest), and re-registering
+  routes picks the running container.
+
 ## v0.10.1 — 2026-12-06
 
 ### Added
