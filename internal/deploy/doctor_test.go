@@ -1,11 +1,16 @@
 package deploy
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tendant/qifa/internal/config"
+	"github.com/tendant/qifa/internal/ssh"
 )
 
 func TestDoctorTargetsCoverEveryHostAndSayWhy(t *testing.T) {
@@ -136,4 +141,52 @@ func TestDoctorSkipsTheRegistryForPerTargetBuilds(t *testing.T) {
 	if c.Status != "info" || !strings.Contains(c.Detail, "per_target") {
 		t.Errorf("got %+v", c)
 	}
+}
+
+// A slow mirror can outlast the manifest lookup while pulls work, so running
+// out of time is a warning. An answer that says no is still a failure.
+func TestDoctorRegistryTimeoutIsAWarning(t *testing.T) {
+	cases := []struct {
+		name, docker string
+		timeout      time.Duration
+		status, want string
+	}{
+		{"timeout", "exec sleep 3", 200 * time.Millisecond, "warn", "within 200ms"},
+		{"denied", "echo 'denied: not in the allowlist' >&2; exit 1", 30 * time.Second, "FAIL", "denied"},
+		{"ok", "exit 0", 30 * time.Second, "ok", "reachable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := doctorWithFakeDocker(t, tc.docker, tc.timeout)
+			c := d.doctorRegistryAuth(t.Context(), ssh.LocalHost, "example.com/app:v1")
+			if c.Status != tc.status || !strings.Contains(c.Detail, tc.want) {
+				t.Errorf("got %+v, want %s containing %q", c, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+// When the caller gives up, the check did not time out by itself.
+func TestDoctorRegistryCallerCancelIsNotATimeout(t *testing.T) {
+	d := doctorWithFakeDocker(t, "exec sleep 3", 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if c := d.doctorRegistryAuth(ctx, ssh.LocalHost, "example.com/app:v1"); c.Status != "FAIL" {
+		t.Errorf("got %+v, want FAIL", c)
+	}
+}
+
+// doctorWithFakeDocker puts a docker that runs script first on PATH, for
+// checks on the local host, and sets the manifest lookup's timeout.
+func doctorWithFakeDocker(t *testing.T, script string, timeout time.Duration) *Deployer {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := registryCheckTimeout
+	registryCheckTimeout = timeout
+	t.Cleanup(func() { registryCheckTimeout = old })
+	return &Deployer{cfg: &config.Config{Image: "example.com/app:v1"}, ssh: &ssh.Client{}}
 }

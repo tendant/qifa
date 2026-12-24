@@ -16,6 +16,10 @@ mirrors and insecure registries, free space under the docker root, clock
 skew, and whether kamal-proxy is running. It exits non-zero if anything
 failed. Every check is read-only.
 
+A `registry pull` *warning* about no answer within 45 seconds means the
+registry or mirror was too slow to list the image's manifests, not that it
+refused. A pull may still work: try `docker pull` on the host.
+
 On a host kamal-proxy serves `proxy.host` from, it also checks the domain,
 from the machine running qifa:
 

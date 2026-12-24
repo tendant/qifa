@@ -234,7 +234,7 @@ func TestBootCommandUsesConfiguredPorts(t *testing.T) {
 		"--network 'kamal'",
 		"--volume 'kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy'",
 		`--volume "$HOME"/'.kamal/proxy/apps-config:/home/kamal-proxy/.apps-config'`,
-		"--log-opt max-size=10m",
+		"--log-driver json-file --log-opt max-size=10m",
 		"kamal-proxy run",
 		"basecamp/kamal-proxy:v0.10.2",
 	} {

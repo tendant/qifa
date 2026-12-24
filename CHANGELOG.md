@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **kamal-proxy starts on hosts whose Docker logs to journald** (or another
+  driver without `max-size`). `qifa proxy boot`, and a first deploy, failed
+  there with `unknown log opt 'max-size'`. The proxy's container now names
+  the `json-file` driver its log limit belongs to.
+- **`qifa doctor` warns instead of failing when its "registry pull" check
+  runs out of time.** The check looks up every platform's manifest, which a
+  slow registry mirror can drag out past 45 seconds while pulls work. It
+  failed with no reason given; it now says the registry is slow.
+
 ## v0.11.0 — 2026-12-06
 
 ### Fixed

@@ -229,6 +229,10 @@ func (d *Deployer) doctorHost(ctx context.Context, target doctorTarget, image st
 	return checks, failed
 }
 
+// registryCheckTimeout bounds doctorRegistryAuth's manifest lookup. A variable
+// so tests need not wait it out.
+var registryCheckTimeout = 45 * time.Second
+
 // doctorRegistryAuth asks the host to resolve the image's manifest. That
 // exercises DNS, TLS, authentication and repository permissions in one shot —
 // the whole pull path, minus the layer download.
@@ -254,9 +258,16 @@ func (d *Deployer) doctorRegistryAuth(ctx context.Context, host, image string) d
 	if dockerConfigDir != "" {
 		cmd = "DOCKER_CONFIG=" + shellQuoteB(dockerConfigDir) + " " + cmd
 	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	checkCtx, cancel := context.WithTimeout(ctx, registryCheckTimeout)
 	defer cancel()
-	if _, err := d.ssh.Run(ctx, host, cmd); err != nil {
+	if _, err := d.ssh.Run(checkCtx, host, cmd); err != nil {
+		// Running out of time proves nothing: `docker manifest inspect` fetches
+		// every platform's manifest in turn, which a slow mirror can drag out
+		// past the limit while a pull, which needs one, works. A registry that
+		// can't be reached at all fails the https check.
+		if errors.Is(checkCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return dockererr.Check{Name: "registry pull", Status: "warn", Detail: fmt.Sprintf("no answer about the manifest within %s; the registry or mirror is slow, and a pull may still work", registryCheckTimeout)}
+		}
 		output := strings.TrimSpace(dockererr.Output(err))
 		// `docker manifest` is gated behind experimental CLI features on older
 		// clients. That is not a registry problem, so don't report it as one.

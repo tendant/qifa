@@ -1629,7 +1629,7 @@ case "$cmd" in
     seq=$((count + 1))
     while [ "$#" -gt 0 ]; do
       case "$1" in
-        --restart|--name|--env-file|-p|--network|--network-alias|--volume|--log-opt|--gpus)
+        --restart|--name|--env-file|-p|--network|--network-alias|--volume|--log-driver|--log-opt|--gpus)
           key="$1"; val="$2"
           if [ "$key" = "--name" ]; then name="$val"; fi
           if [ "$key" = "--env-file" ]; then envfile="$val"; fi
